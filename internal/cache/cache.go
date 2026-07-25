@@ -45,22 +45,22 @@ func NewPredictorCache(addr, password string, db int, ttl time.Duration) (*Predi
 	}, nil
 }
 
-// cachedResult обёртка для JSON-сериализации.
-type cachedResult struct {
-	Predictions []predictionJSON `json:"predictions"`
+// CachedResult обёртка для JSON-сериализации.
+type CachedResult struct {
+	Predictions []PredictionJSON `json:"predictions"`
 	LatencyMs   int64            `json:"latency_ms"`
 	ModelVer    string           `json:"model_version"`
 }
 
-type predictionJSON struct {
-	Label    string            `json:"label"`
-	Confidence float32         `json:"confidence"`
-	Metadata map[string]string `json:"metadata,omitempty"`
+type PredictionJSON struct {
+	Label      string            `json:"label"`
+	Confidence float32           `json:"confidence"`
+	Metadata   map[string]string `json:"metadata,omitempty"`
 }
 
 // Get ищет результат по хэшу входных данных.
 // Возвращает nil если не найден.
-func (c *PredictorCache) Get(ctx context.Context, modelID string, data []byte) (*cachedResult, error) {
+func (c *PredictorCache) Get(ctx context.Context, modelID string, data []byte) (*CachedResult, error) {
 	key := c.buildKey(modelID, data)
 
 	val, err := c.client.Get(ctx, key).Bytes()
@@ -75,7 +75,7 @@ func (c *PredictorCache) Get(ctx context.Context, modelID string, data []byte) (
 
 	metrics.CacheHits.WithLabelValues(modelID).Inc()
 
-	var result cachedResult
+	var result CachedResult
 	if err := json.Unmarshal(val, &result); err != nil {
 		return nil, fmt.Errorf("unmarshal cached result: %w", err)
 	}
@@ -84,7 +84,7 @@ func (c *PredictorCache) Get(ctx context.Context, modelID string, data []byte) (
 }
 
 // Set сохраняет результат в кэш с TTL.
-func (c *PredictorCache) Set(ctx context.Context, modelID string, data []byte, result *cachedResult) error {
+func (c *PredictorCache) Set(ctx context.Context, modelID string, data []byte, result *CachedResult) error {
 	key := c.buildKey(modelID, data)
 
 	raw, err := json.Marshal(result)

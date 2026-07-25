@@ -36,15 +36,9 @@ type asyncTask struct {
 }
 
 type PredictResult struct {
-	Predictions []Prediction
+	Predictions []*ProtoPrediction
 	LatencyMs   int64
 	ModelVer    string
-}
-
-type Prediction struct {
-	Label      string
-	Confidence float32
-	Metadata   map[string]string
 }
 
 // NewServer создаёт новый экземпляр API сервера.
@@ -235,12 +229,12 @@ func (s *Server) HealthCheck(ctx context.Context, req *HealthCheckRequest) (*Hea
 
 // runInference — заглушка для реального инференса ML-модели.
 // В продакшене здесь будет вызов ONNX Runtime / TensorFlow Serving.
-func (s *Server) runInference(ctx context.Context, m *model.LoadedModel, req *PredictRequest) ([]Prediction, error) {
+func (s *Server) runInference(ctx context.Context, m *model.LoadedModel, req *PredictRequest) ([]*ProtoPrediction, error) {
 	// Симуляция задержки инференса (5-50ms).
 	time.Sleep(time.Duration(5+time.Now().UnixNano()%45) * time.Millisecond)
 
 	// Демо-результаты. В реальном проекте — вызов ML-модели.
-	predictions := []Prediction{
+	predictions := []*ProtoPrediction{
 		{Label: "high_quality", Confidence: 0.92, Metadata: map[string]string{"model": m.ID}},
 		{Label: "face_detected", Confidence: 0.87},
 		{Label: "blurry", Confidence: 0.03},
@@ -250,9 +244,9 @@ func (s *Server) runInference(ctx context.Context, m *model.LoadedModel, req *Pr
 }
 
 func (s *Server) buildResponse(requestID string, cached *cache.CachedResult) *PredictResponse {
-	predictions := make([]*Prediction, len(cached.Predictions))
+	predictions := make([]*ProtoPrediction, len(cached.Predictions))
 	for i, p := range cached.Predictions {
-		predictions[i] = &Prediction{
+		predictions[i] = &ProtoPrediction{
 			Label:      p.Label,
 			Confidence: p.Confidence,
 			Metadata:   p.Metadata,
@@ -262,7 +256,7 @@ func (s *Server) buildResponse(requestID string, cached *cache.CachedResult) *Pr
 		RequestId:    requestID,
 		Status:       PredictStatus_PREDICT_STATUS_OK,
 		Predictions:  predictions,
-		LatencyMs:   cached.LatencyMs,
+		LatencyMs:    cached.LatencyMs,
 		ModelVersion: cached.ModelVer,
 	}
 }
@@ -273,31 +267,15 @@ func generateRequestID() string {
 	return hex.EncodeToString(b)
 }
 
-func toProtoPredictions(preds []Prediction) []*Prediction {
-	result := make([]*Prediction, len(preds))
-	for i, p := range preds {
-		result[i] = &Prediction{
-			Label:      p.Label,
-			Confidence: p.Confidence,
-			Metadata:   p.Metadata,
-		}
-	}
-	return result
+func toProtoPredictions(preds []*ProtoPrediction) []*ProtoPrediction {
+	return preds
 }
 
-func fromProtoPredictions(preds []*Prediction) []Prediction {
-	result := make([]Prediction, len(preds))
-	for i, p := range preds {
-		result[i] = Prediction{
-			Label:      p.Label,
-			Confidence: p.Confidence,
-			Metadata:   p.Metadata,
-		}
-	}
-	return result
+func fromProtoPredictions(preds []*ProtoPrediction) []*ProtoPrediction {
+	return preds
 }
 
-func toCachedPredictions(preds []Prediction) []cache.PredictionJSON {
+func toCachedPredictions(preds []*ProtoPrediction) []cache.PredictionJSON {
 	result := make([]cache.PredictionJSON, len(preds))
 	for i, p := range preds {
 		result[i] = cache.PredictionJSON{
