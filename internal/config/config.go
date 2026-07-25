@@ -10,12 +10,19 @@ import (
 // Config хранит конфигурацию сервиса.
 // Загружается из переменных окружения с дефолтными значениями.
 type Config struct {
-	Server   ServerConfig
-	Redis    RedisConfig
-	Postgres PostgresConfig
-	Model    ModelConfig
-	Metrics  MetricsConfig
+	Server    ServerConfig
+	Redis     RedisConfig
+	Postgres  PostgresConfig
+	Model     ModelConfig
+	Metrics   MetricsConfig
 	RateLimit RateLimitConfig
+	TFServing TFServingConfig
+}
+
+type TFServingConfig struct {
+	Addr        string
+	ModelName   string
+	ModelVersion int64
 }
 
 type ServerConfig struct {
@@ -102,6 +109,11 @@ func Load() (*Config, error) {
 		RateLimit: RateLimitConfig{
 			RequestsPerSecond: getEnvFloat("RATE_LIMIT_RPS", 100),
 			BurstSize:         getEnvInt("RATE_LIMIT_BURST", 200),
+		},
+		TFServing: TFServingConfig{
+			Addr:         getEnv("TF_SERVING_ADDR", "localhost:8500"),
+			ModelName:    getEnv("TF_SERVING_MODEL", "default"),
+			ModelVersion: getEnvInt64("TF_SERVING_VERSION", 1),
 		},
 	}
 

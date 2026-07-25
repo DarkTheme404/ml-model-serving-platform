@@ -3,10 +3,10 @@ package main
 import (
 	"context"
 	"fmt"
-	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -15,23 +15,22 @@ import (
 	"go.uber.org/zap/zapcore"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/DarkTheme404/ml-model-serving-platform/internal/api"
 	"github.com/DarkTheme404/ml-model-serving-platform/internal/cache"
 	"github.com/DarkTheme404/ml-model-serving-platform/internal/config"
+	"github.com/DarkTheme404/ml-model-serving-platform/internal/ml"
 	"github.com/DarkTheme404/ml-model-serving-platform/internal/model"
 )
 
 func main() {
-	// Инициализация логгера.
 	logger := initLogger()
 	defer logger.Sync()
 
-	// Загрузка конфигурации.
 	cfg, err := config.Load()
 	if err != nil {
 		logger.Fatal("failed to load config", zap.Error(err))
 	}
 
-	// Инициализация загрузчика моделей.
 	loader := model.NewLoader(cfg.Model.ModelsDir, logger)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -41,7 +40,6 @@ func main() {
 		logger.Warn("some models failed to load", zap.Error(err))
 	}
 
-	// Подключение к Redis.
 	redisCache, err := cache.NewPredictorCache(
 		cfg.Redis.Addr,
 		cfg.Redis.Password,
@@ -53,71 +51,56 @@ func main() {
 	}
 	defer redisCache.Close()
 
-	// Запуск HTTP-сервера для метрик и health check.
+	inferenceEngine, err := ml.NewInferenceEngine(ml.InferenceConfig{
+		TFAddr:        cfg.TFServing.Addr,
+		BatchSize:     32,
+		BatchTimeout:  10 * time.Millisecond,
+		MaxConcurrent: cfg.Model.MaxConcurrent,
+		Logger:        logger,
+	})
+	if err != nil {
+		logger.Warn("failed to create inference engine, running in local mode", zap.Error(err))
+	}
+	if inferenceEngine != nil {
+		defer inferenceEngine.Close()
+	}
+
+	httpHandler := api.NewHandler(loader, redisCache, inferenceEngine, logger)
+
 	mux := http.NewServeMux()
 	mux.Handle(cfg.Metrics.Path, promhttp.Handler())
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		fmt.Fprint(w, `{"status":"ok"}`)
-	})
-	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		fmt.Fprint(w, `{"status":"ready"}`)
-	})
+	httpHandler.RegisterRoutes(mux)
+	mux.HandleFunc("/healthz", handleHealthz(loader, redisCache))
+	mux.HandleFunc("/readyz", handleReadyz(loader, redisCache, inferenceEngine))
 
 	httpServer := &http.Server{
 		Addr:         fmt.Sprintf(":%d", cfg.Metrics.Port),
 		Handler:      mux,
-		ReadTimeout:  5 * time.Second,
-		WriteTimeout: 10 * time.Second,
+		ReadTimeout:  15 * time.Second,
+		WriteTimeout: 30 * time.Second,
+		IdleTimeout:  60 * time.Second,
 	}
 
-	// Graceful shutdown через errgroup.
 	g, ctx := errgroup.WithContext(ctx)
 
-	// HTTP-сервер (метрики + health).
 	g.Go(func() error {
-		logger.Info("metrics server starting", zap.Int("port", cfg.Metrics.Port))
+		logger.Info("http server starting", zap.Int("port", cfg.Metrics.Port))
 		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			return fmt.Errorf("metrics server: %w", err)
+			return fmt.Errorf("http server: %w", err)
 		}
 		return nil
 	})
 
-	// gRPC-сервер (основной API).
 	g.Go(func() error {
-		return runGRPCServer(cfg, loader, redisCache, logger)
+		return api.RegisterGRPCServer(ctx, cfg, loader, redisCache, logger)
 	})
 
-	// Обработка сигналов ОС.
 	g.Go(func() error {
-		sigCh := make(chan os.Signal, 1)
-		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-		sig := <-sigCh
-		logger.Info("received signal, shutting down", zap.String("signal", sig.String()))
-		cancel()
-
-		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer shutdownCancel()
-		_ = httpServer.Shutdown(shutdownCtx)
-		return nil
+		return waitForSignal(ctx, cancel, httpServer, logger)
 	})
 
-	// Обновление моделей каждые 5 минут.
 	g.Go(func() error {
-		ticker := time.NewTicker(5 * time.Minute)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return nil
-			case <-ticker.C:
-				logger.Info("refreshing models...")
-				if err := loader.LoadAll(ctx); err != nil {
-					logger.Warn("model refresh failed", zap.Error(err))
-				}
-			}
-		}
+		return refreshModels(ctx, loader, logger)
 	})
 
 	if err := g.Wait(); err != nil {
@@ -127,11 +110,15 @@ func main() {
 	}
 }
 
-// initLogger создаёт структурированный JSON-логгер.
 func initLogger() *zap.Logger {
+	logLevel := zap.InfoLevel
+	if os.Getenv("LOG_LEVEL") == "debug" {
+		logLevel = zap.DebugLevel
+	}
+
 	cfg := zap.Config{
-		Level:       zap.NewAtomicLevelAt(zapcore.InfoLevel),
-		Development: false,
+		Level:       zap.NewAtomicLevelAt(logLevel),
+		Development: os.Getenv("ENV") == "development",
 		Encoding:    "json",
 		EncoderConfig: zapcore.EncoderConfig{
 			TimeKey:        "ts",
@@ -157,24 +144,106 @@ func initLogger() *zap.Logger {
 	return logger
 }
 
-// runGRPCServer запускает gRPC-сервер.
-func runGRPCServer(cfg *config.Config, loader *model.Loader, redisCache *cache.PredictorCache, logger *zap.Logger) error {
-	addr := fmt.Sprintf(":%d", cfg.Server.GRPCPort)
-	lis, err := net.Listen("tcp", addr)
-	if err != nil {
-		return fmt.Errorf("listen %s: %w", addr, err)
+func handleHealthz(loader *model.Loader, c *cache.PredictorCache) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+
+		models := loader.List()
+		if len(models) == 0 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			fmt.Fprint(w, `{"status":"not ready","reason":"no models loaded"}`)
+			return
+		}
+
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprintf(w, `{"status":"ok","models":%d}`, len(models))
+	}
+}
+
+func handleReadyz(loader *model.Loader, c *cache.PredictorCache, engine *ml.InferenceEngine) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+
+		checks := map[string]string{}
+		ready := true
+
+		models := loader.List()
+		if len(models) == 0 {
+			checks["models"] = "no models loaded"
+			ready = false
+		} else {
+			checks["models"] = fmt.Sprintf("%d loaded", len(models))
+		}
+
+		if engine != nil {
+			checks["inference"] = "ok"
+			checks["queue_depth"] = fmt.Sprintf("%d", engine.QueueDepth())
+		} else {
+			checks["inference"] = "local mode"
+		}
+
+		if !ready {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+
+		resp := fmt.Sprintf(`{"status":"%s","checks":%s}`, boolToStatus(ready), mustMarshal(checks))
+		fmt.Fprint(w, resp)
+	}
+}
+
+func waitForSignal(ctx context.Context, cancel context.CancelFunc, httpServer *http.Server, logger *zap.Logger) error {
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+
+	select {
+	case sig := <-sigCh:
+		logger.Info("received signal, shutting down", zap.String("signal", sig.String()))
+	case <-ctx.Done():
+		return nil
 	}
 
-	logger.Info("gRPC server starting", zap.String("addr", addr))
+	cancel()
 
-	// В реальном проекте здесь регистрация gRPC-сервисов.
-	// grpcServer := grpc.NewServer(...)
-	// proto.RegisterModelServiceServer(grpcServer, api.NewServer(loader, redisCache, logger))
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer shutdownCancel()
 
-	// Заглушка для демонстрации структуры.
-	if err := lis.Close(); err != nil {
-		return err
-	}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if err := httpServer.Shutdown(shutdownCtx); err != nil {
+			logger.Error("http server shutdown error", zap.Error(err))
+		}
+	}()
 
+	wg.Wait()
 	return nil
+}
+
+func refreshModels(ctx context.Context, loader *model.Loader, logger *zap.Logger) error {
+	ticker := time.NewTicker(5 * time.Minute)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			logger.Info("refreshing models...")
+			if err := loader.LoadAll(ctx); err != nil {
+				logger.Warn("model refresh failed", zap.Error(err))
+			}
+		}
+	}
+}
+
+func boolToStatus(b bool) string {
+	if b {
+		return "ok"
+	}
+	return "not ready"
+}
+
+func mustMarshal(v interface{}) string {
+	return fmt.Sprintf("%v", v)
 }

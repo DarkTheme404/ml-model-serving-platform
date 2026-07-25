@@ -25,6 +25,7 @@ spec:
         prometheus.io/port: "9091"
         prometheus.io/path: "/metrics"
     spec:
+      serviceAccountName: ml-server-sa
       containers:
         - name: server
           image: gcr.io/YOUR_PROJECT/ml-model-server:latest
@@ -55,6 +56,12 @@ spec:
                   key: database-url
             - name: MODELS_DIR
               value: "/models"
+            - name: TF_SERVING_ADDR
+              value: "localhost:8500"
+            - name: ENV
+              value: "production"
+            - name: LOG_LEVEL
+              value: "info"
           volumeMounts:
             - name: models-volume
               mountPath: /models
@@ -87,10 +94,59 @@ spec:
             initialDelaySeconds: 10
             periodSeconds: 5
             failureThreshold: 30
+        - name: tf-serving
+          image: tensorflow/serving:latest
+          ports:
+            - containerPort: 8500
+              name: tf-grpc
+              protocol: TCP
+            - containerPort: 8501
+              name: tf-http
+              protocol: TCP
+          env:
+            - name: MODEL_NAME
+              value: "default"
+            - name: MODEL_BASE_PATH
+              value: "gs://ml-platform-models/saved_model"
+            - name: TF_CPP_MIN_LOG_LEVEL
+              value: "1"
+          args:
+            - "--port=8500"
+            - "--rest_api_port=8501"
+            - "--model_name=default"
+            - "--model_base_path=$(MODEL_BASE_PATH)"
+            - "--enable_batching=true"
+          volumeMounts:
+            - name: models-cache
+              mountPath: /models
+          resources:
+            requests:
+              cpu: "1000m"
+              memory: "2Gi"
+            limits:
+              cpu: "4000m"
+              memory: "8Gi"
+          livenessProbe:
+            httpGet:
+              path: /v1/models/default
+              port: 8501
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /v1/models/default
+              port: 8501
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            failureThreshold: 3
       volumes:
         - name: models-volume
           configMap:
             name: ml-models-config
+        - name: models-cache
+          emptyDir:
+            sizeLimit: 10Gi
       affinity:
         podAntiAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
@@ -161,3 +217,26 @@ spec:
         - type: Pods
           value: 1
           periodSeconds: 120
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ml-config
+data:
+  redis-addr: "redis-cluster:6379"
+  tf-serving-addr: "tf-serving:8500"
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: ml-secrets
+type: Opaque
+stringData:
+  database-url: "postgres://user:pass@cloudsql-proxy:5432/mlplatform?sslmode=disable"
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ml-server-sa
+  labels:
+    app: ml-model-server
