@@ -1,0 +1,137 @@
+syntax = "proto3";
+
+package mlplatform.v1;
+
+option go_package = "github.com/DarkTheme404/ml-model-serving-platform/proto/mlplatformv1";
+
+// Сервис для инференса ML-моделей.
+// Поддерживает синхронный и асинхронный вызовы,
+// а также управление версиями моделей.
+service ModelService {
+  // Синхронный инференс. Возвращает результат сразу.
+  rpc Predict(PredictRequest) returns (PredictResponse);
+
+  // Асинхронный инференс. Задача ставится в очередь,
+  // результат доступен по ID через GetResult.
+  rpc PredictAsync(PredictRequest) returns (PredictTaskResponse);
+
+  // Получение результата асинхронной задачи.
+  rpc GetResult(GetResultRequest) returns (PredictResponse);
+
+  // Текущий статус модели и её версии.
+  rpc GetModelInfo(GetModelInfoRequest) returns (ModelInfoResponse);
+
+  // Health check для Kubernetes.
+  rpc HealthCheck(HealthCheckRequest) returns (HealthCheckResponse);
+}
+
+// --- Запрос на инференс ---
+
+message PredictRequest {
+  // Уникальный ID модели (например, "face_quality_v2").
+  string model_id = 1;
+
+  // Версия модели. Если пустая — используется production.
+  string version = 2;
+
+  // Тип входных данных.
+  InputType input_type = 3;
+
+  // Сырые данные (бинарник изображения, base64 и т.д.).
+  bytes data = 4;
+
+  // Дополнительные параметры инференса.
+  map<string, string> parameters = 5;
+
+  // Идемпотентный ключ запроса.
+  string request_id = 6;
+}
+
+enum InputType {
+  INPUT_TYPE_UNSPECIFIED = 0;
+  INPUT_TYPE_IMAGE_JPEG = 1;
+  INPUT_TYPE_IMAGE_PNG = 2;
+  INPUT_TYPE_IMAGE_WEBP = 3;
+  INPUT_TYPE_VIDEO_MP4 = 4;
+  INPUT_TYPE_RAW_BYTES = 5;
+}
+
+// --- Ответ инференса ---
+
+message PredictResponse {
+  string request_id = 1;
+  string model_id = 2;
+  string model_version = 3;
+
+  // Статус обработки.
+  PredictStatus status = 4;
+
+  // Метки классов с вероятностями.
+  repeated Prediction predictions = 5;
+
+  // Время обработки (мс).
+  int64 latency_ms = 6;
+
+  // Уникальный идентификатор для трейсинга.
+  string trace_id = 7;
+
+  // Текст ошибки, если status != OK.
+  string error_message = 8;
+}
+
+enum PredictStatus {
+  PREDICT_STATUS_UNSPECIFIED = 0;
+  PREDICT_STATUS_OK = 1;
+  PREDICT_STATUS_ERROR = 2;
+  PREDICT_STATUS_TIMEOUT = 3;
+  PREDICT_STATUS_MODEL_NOT_FOUND = 4;
+  PREDICT_STATUS_RATE_LIMITED = 5;
+}
+
+message Prediction {
+  // Имя класса (например, "high_quality", "blurry").
+  string label = 1;
+
+  // Вероятность от 0.0 до 1.0.
+  float confidence = 2;
+
+  // Метаданные предсказания.
+  map<string, string> metadata = 3;
+}
+
+// --- Асинхронные задачи ---
+
+message PredictTaskResponse {
+  string task_id = 1;
+  string status = 2;
+}
+
+message GetResultRequest {
+  string task_id = 1;
+}
+
+// --- Информация о модели ---
+
+message GetModelInfoRequest {
+  string model_id = 1;
+}
+
+message ModelInfoResponse {
+  string model_id = 1;
+  string current_version = 2;
+  repeated string available_versions = 3;
+  int64 total_requests = 4;
+  double avg_latency_ms = 5;
+  double error_rate = 6;
+  int64 last_updated_timestamp = 7;
+}
+
+// --- Health check ---
+
+message HealthCheckRequest {}
+
+message HealthCheckResponse {
+  bool ready = 1;
+  bool live = 2;
+  map<string, string> components = 3;
+}
