@@ -5,10 +5,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
 
-// Предустановленные метрики для Prometheus.
-// Все метрики следуют naming convention: ml_platform_<subsystem>_<name>.
+// Метрики Prometheus. Naming: ml_platform_<subsystem>_<name>.
 var (
-	// PredictRequestsTotal — общее количество запросов на инференс.
 	PredictRequestsTotal = promauto.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "ml_platform_predict_requests_total",
@@ -17,7 +15,6 @@ var (
 		[]string{"model_id", "status", "input_type"},
 	)
 
-	// PredictDurationSeconds — время выполнения инференса.
 	PredictDurationSeconds = promauto.NewHistogramVec(
 		prometheus.HistogramOpts{
 			Name:    "ml_platform_predict_duration_seconds",
@@ -27,7 +24,6 @@ var (
 		[]string{"model_id", "status"},
 	)
 
-	// PredictLatencyHistogram — гистограмма задержки (мс).
 	PredictLatencyHistogram = promauto.NewHistogramVec(
 		prometheus.HistogramOpts{
 			Name:    "ml_platform_predict_latency_ms",
@@ -37,7 +33,6 @@ var (
 		[]string{"model_id"},
 	)
 
-	// ActiveModels — количество загруженных моделей.
 	ActiveModels = promauto.NewGauge(
 		prometheus.GaugeOpts{
 			Name: "ml_platform_active_models",
@@ -45,7 +40,6 @@ var (
 		},
 	)
 
-	// ModelSizeBytes — размер загруженных моделей.
 	ModelSizeBytes = promauto.NewGaugeVec(
 		prometheus.GaugeOpts{
 			Name: "ml_platform_model_size_bytes",
@@ -54,7 +48,6 @@ var (
 		[]string{"model_id", "version"},
 	)
 
-	// CacheHits — количество попаданий в кэш.
 	CacheHits = promauto.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "ml_platform_cache_hits_total",
@@ -63,7 +56,6 @@ var (
 		[]string{"model_id"},
 	)
 
-	// CacheMisses — количество промахов кэша.
 	CacheMisses = promauto.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "ml_platform_cache_misses_total",
@@ -72,7 +64,6 @@ var (
 		[]string{"model_id"},
 	)
 
-	// QueueDepth — глубина очереди асинхронных задач.
 	QueueDepth = promauto.NewGauge(
 		prometheus.GaugeOpts{
 			Name: "ml_platform_queue_depth",
@@ -80,7 +71,6 @@ var (
 		},
 	)
 
-	// RateLimitRejected — отброшенные запросы по rate limiter.
 	RateLimitRejected = promauto.NewCounter(
 		prometheus.CounterOpts{
 			Name: "ml_platform_rate_limit_rejected_total",
@@ -88,7 +78,6 @@ var (
 		},
 	)
 
-	// ErrorRate — текущий уровень ошибок (5xx).
 	ErrorRate = promauto.NewGaugeVec(
 		prometheus.GaugeOpts{
 			Name: "ml_platform_error_rate",

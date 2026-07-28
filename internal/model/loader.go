@@ -13,8 +13,8 @@ import (
 	"github.com/DarkTheme404/ml-model-serving-platform/internal/metrics"
 )
 
-// Loader отвечает за загрузку и управление ML-моделями в памяти.
-// Поддерживает hot-reload при изменении файлов модели.
+// Loader — загрузчик ML-моделей в память.
+// Поддерживает hot-reload:Reload() перечитывает файл модели без restart.
 type Loader struct {
 	modelsDir string
 	mu        sync.RWMutex
@@ -22,7 +22,6 @@ type Loader struct {
 	logger    *zap.Logger
 }
 
-// LoadedModel — загруженная модель с метаданными.
 type LoadedModel struct {
 	ID        string
 	Version   string
@@ -31,7 +30,6 @@ type LoadedModel struct {
 	SizeBytes int64
 }
 
-// NewLoader создаёт новый загрузчик моделей.
 func NewLoader(modelsDir string, logger *zap.Logger) *Loader {
 	return &Loader{
 		modelsDir: modelsDir,
@@ -40,8 +38,8 @@ func NewLoader(modelsDir string, logger *zap.Logger) *Loader {
 	}
 }
 
-// LoadAll загружает все модели из директории.
-// Структура: models/<model_id>/<version>/model.bin
+// LoadAll сканирует modelsDir и загружает все модели.
+// Структура каталогов: <model_id>/<version>/model.bin
 func (l *Loader) LoadAll(ctx context.Context) error {
 	entries, err := os.ReadDir(l.modelsDir)
 	if err != nil {
@@ -70,7 +68,6 @@ func (l *Loader) LoadAll(ctx context.Context) error {
 	return nil
 }
 
-// loadModelVersions загружает все версии конкретной модели.
 func (l *Loader) loadModelVersions(ctx context.Context, modelID string) error {
 	modelPath := filepath.Join(l.modelsDir, modelID)
 	versions, err := os.ReadDir(modelPath)
@@ -96,7 +93,6 @@ func (l *Loader) loadModelVersions(ctx context.Context, modelID string) error {
 	return nil
 }
 
-// loadVersion загружает конкретную версию модели в память.
 func (l *Loader) loadVersion(ctx context.Context, modelID, version string) error {
 	modelFile := filepath.Join(l.modelsDir, modelID, version, "model.bin")
 
@@ -133,14 +129,14 @@ func (l *Loader) loadVersion(ctx context.Context, modelID, version string) error
 	return nil
 }
 
-// Get возвращает загруженную модель по ID и версии.
-// Если version пустая — возвращает production-версию.
+// Get — возвращает модель по ID и версии.
+// Если version пустая — берём последнюю по LoadedAt (production-версия).
 func (l *Loader) Get(modelID, version string) (*LoadedModel, error) {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 
 	if version == "" {
-		// Ищем последнюю версию по timestamp
+		// Ищем последнюю версию по timestamp загрузки.
 		var latest *LoadedModel
 		for _, m := range l.models {
 			if m.ID == modelID {
@@ -163,24 +159,21 @@ func (l *Loader) Get(modelID, version string) (*LoadedModel, error) {
 	return m, nil
 }
 
-// Reload перезагружает конкретную модель (hot-reload).
+// Reload — hot-reload: удаляет старую версию из кэша и перечитывает файл.
 func (l *Loader) Reload(ctx context.Context, modelID, version string) error {
 	l.logger.Info("reloading model",
 		zap.String("model_id", modelID),
 		zap.String("version", version),
 	)
 
-	// Удаляем старую версию из кэша
 	key := fmt.Sprintf("%s:%s", modelID, version)
 	l.mu.Lock()
 	delete(l.models, key)
 	l.mu.Unlock()
 
-	// Загружаем заново
 	return l.loadVersion(ctx, modelID, version)
 }
 
-// List возвращает список всех загруженных моделей.
 func (l *Loader) List() []*LoadedModel {
 	l.mu.RLock()
 	defer l.mu.RUnlock()

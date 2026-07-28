@@ -12,14 +12,12 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 )
 
-// TensorFlowClient connects to TensorFlow Serving via gRPC.
 type TensorFlowClient struct {
 	conn   *grpc.ClientConn
 	logger *zap.Logger
 	addr   string
 }
 
-// NewTensorFlowClient creates a new TF Serving client.
 func NewTensorFlowClient(addr string, logger *zap.Logger) (*TensorFlowClient, error) {
 	conn, err := grpc.NewClient(addr,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
@@ -39,24 +37,21 @@ func NewTensorFlowClient(addr string, logger *zap.Logger) (*TensorFlowClient, er
 	}, nil
 }
 
-// TFModelRequest represents a prediction request to TF Serving.
 type TFModelRequest struct {
 	ModelName    string
 	ModelVersion int64
 	Inputs       map[string][]float32
 }
 
-// TFModelResponse represents a prediction response from TF Serving.
 type TFModelResponse struct {
 	Outputs   map[string][]float32
 	ModelName string
 	Version   int64
 }
 
-// Predict sends a prediction request to TF Serving.
+// Predict — вызов tensorflow.serving.PredictionService/Predict через gRPC.
+// Запрос/ответ сериализуются в protobuf wire format вручную (без генерации).
 func (c *TensorFlowClient) Predict(ctx context.Context, req *TFModelRequest) (*TFModelResponse, error) {
-	start := time.Now()
-
 	if len(req.Inputs) == 0 {
 		return nil, fmt.Errorf("empty inputs")
 	}
@@ -74,8 +69,6 @@ func (c *TensorFlowClient) Predict(ctx context.Context, req *TFModelRequest) (*T
 		return nil, fmt.Errorf("tf predict rpc: %w", err)
 	}
 
-	_ = time.Since(start)
-
 	resp, err := parseTFPredictResponse(rawResp)
 	if err != nil {
 		return nil, fmt.Errorf("parse tf response: %w", err)
@@ -87,35 +80,40 @@ func (c *TensorFlowClient) Predict(ctx context.Context, req *TFModelRequest) (*T
 	return resp, nil
 }
 
-// HealthCheck verifies the TF Serving connection.
 func (c *TensorFlowClient) HealthCheck(ctx context.Context) error {
-	resp, err := c.conn.Invoke(ctx, "/tensorflow.serving.ModelService/GetModelStatus", []byte{}, &[]byte{})
+	_, err := c.conn.Invoke(ctx, "/tensorflow.serving.ModelService/GetModelStatus", []byte{}, &[]byte{})
 	if err != nil {
 		return fmt.Errorf("tf health check: %w", err)
 	}
-	_ = resp
 	return nil
 }
 
-// Close closes the gRPC connection.
 func (c *TensorFlowClient) Close() error {
 	return c.conn.Close()
 }
 
-// Address returns the TF Serving address.
 func (c *TensorFlowClient) Address() string {
 	return c.addr
 }
 
-// buildTFPredictRequest serializes a TFModelRequest into protobuf wire format.
+// buildTFPredictRequest — ручная сериализация PredictRequest в protobuf wire format.
+// Структура TF Serving protobuf:
+//
+//	message PredictRequest {
+//	  ModelSpec model_spec = 1;
+//	  map<string, TensorProto> inputs = 2;
+//	}
+//
+// Каждое поле кодируется как varint tag + length-delimited data.
 func buildTFPredictRequest(req *TFModelRequest) []byte {
 	var buf []byte
 
-	// ModelSpec field (field 1, wire type 2 = length-delimited)
+	// ModelSpec (field 1, wire type 2 = length-delimited)
 	modelSpec := encodeString(req.ModelName)
 	buf = appendVarintField(buf, 1, modelSpec)
 
-	// Inputs field (field 2, wire type 2)
+	// Inputs (field 2, wire type 2) — map entries кодируются как
+	// NestedStringTensorProto: key(field 1) + value(TensorProto, field 2).
 	for name, data := range req.Inputs {
 		tensorProto := encodeFloatTensor(data)
 		namedInput := append(encodeString(name), tensorProto...)
@@ -125,7 +123,8 @@ func buildTFPredictRequest(req *TFModelRequest) []byte {
 	return buf
 }
 
-// parseTFPredictResponse deserializes a TF Serving response.
+// parseTFPredictResponse — десериализация ответа TF Serving.
+// Парсим поля вручную: outputs (field 2) содержат именованные тензоры.
 func parseTFPredictResponse(data []byte) (*TFModelResponse, error) {
 	if len(data) == 0 {
 		return &TFModelResponse{}, nil
@@ -154,6 +153,7 @@ func parseTFPredictResponse(data []byte) (*TFModelResponse, error) {
 			fieldData := data[pos : pos+int(length)]
 			pos += int(length)
 
+			// Outputs — field 2 содержит NamedTensorProto.
 			if fieldNum == 2 {
 				name, tensorData, ok := parseNamedTensor(fieldData)
 				if ok {
@@ -161,6 +161,7 @@ func parseTFPredictResponse(data []byte) (*TFModelResponse, error) {
 				}
 			}
 		} else if wireType == 0 {
+			// Varint field (int64/enum) — просто пропускаем.
 			_, n := decodeVarint(data[pos:])
 			pos += n
 		} else {
@@ -177,17 +178,24 @@ func encodeString(s string) []byte {
 	return append(varint, b...)
 }
 
+// encodeFloatTensor — кодирование тензора float32 в TensorProto protobuf:
+//
+//	TensorProto {
+//	  DataType dtype = 1;        // DT_FLOAT = 1
+//	  TensorShapeProto shape = 2;
+//	  bytes tensor_content = 4;  // raw float32 little-endian
+//	}
 func encodeFloatTensor(data []float32) []byte {
 	var buf []byte
 
 	// dtype = DT_FLOAT (field 1, value 1)
 	buf = appendVarintField(buf, 1, encodeVarint(1))
 
-	// tensor_shape (field 2) - encode dimensions
+	// tensor_shape (field 2) — one dimension.
 	shapeBuf := encodeVarint(uint64(len(data)))
 	buf = appendVarintField(buf, 2, shapeBuf)
 
-	// tensor_content (field 4)
+	// tensor_content (field 4) — raw float32 little-endian bytes.
 	content := make([]byte, len(data)*4)
 	for i, f := range data {
 		binary.LittleEndian.PutUint32(content[i*4:], math.Float32bits(f))
@@ -203,6 +211,7 @@ func appendVarintField(buf []byte, fieldNum uint64, data []byte) []byte {
 	return append(append(buf, varint...), data...)
 }
 
+// encodeVarint — кодирование varint (protobuf base-128).
 func encodeVarint(v uint64) []byte {
 	var buf []byte
 	for v >= 0x80 {
@@ -213,6 +222,7 @@ func encodeVarint(v uint64) []byte {
 	return buf
 }
 
+// decodeVarint — декодирование varint из protobuf wire format.
 func decodeVarint(data []byte) (uint64, int) {
 	var val uint64
 	var shift uint
@@ -226,6 +236,10 @@ func decodeVarint(data []byte) (uint64, int) {
 	return val, len(data)
 }
 
+// parseNamedTensor — парсинг NamedTensorProto из protobuf:
+//
+//	field 1: string name
+//	field 2: TensorProto tensor
 func parseNamedTensor(data []byte) (string, []float32, bool) {
 	pos := 0
 	if pos >= len(data) {
@@ -264,6 +278,7 @@ func parseNamedTensor(data []byte) (string, []float32, bool) {
 	pos += n
 	_ = tensorLen
 
+	// Декодируем float32 из tensor_content.
 	floats := make([]float32, 0)
 	for pos+4 <= len(data) {
 		bits := binary.LittleEndian.Uint32(data[pos:])

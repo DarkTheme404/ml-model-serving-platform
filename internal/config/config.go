@@ -7,8 +7,7 @@ import (
 	"time"
 )
 
-// Config хранит конфигурацию сервиса.
-// Загружается из переменных окружения с дефолтными значениями.
+// Config — загружается из переменных окружения, дефолты заданы в коде.
 type Config struct {
 	Server    ServerConfig
 	Redis     RedisConfig
@@ -69,7 +68,6 @@ type RateLimitConfig struct {
 	BurstSize         int
 }
 
-// Load загружает конфигурацию из переменных окружения.
 func Load() (*Config, error) {
 	cfg := &Config{
 		Server: ServerConfig{

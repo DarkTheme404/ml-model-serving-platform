@@ -15,7 +15,6 @@ import (
 	"github.com/DarkTheme404/ml-model-serving-platform/internal/model"
 )
 
-// Handler holds HTTP REST API handlers.
 type Handler struct {
 	logger  *zap.Logger
 	loader  *model.Loader
@@ -24,7 +23,6 @@ type Handler struct {
 	server  *Server
 }
 
-// NewHandler creates a new HTTP API handler.
 func NewHandler(loader *model.Loader, c *cache.PredictorCache, engine *ml.InferenceEngine, logger *zap.Logger) *Handler {
 	srv := NewServer(loader, c, logger)
 	return &Handler{
@@ -36,7 +34,6 @@ func NewHandler(loader *model.Loader, c *cache.PredictorCache, engine *ml.Infere
 	}
 }
 
-// RegisterRoutes registers all HTTP routes on the given mux.
 func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/predict", h.handlePredict)
 	mux.HandleFunc("POST /api/v1/predict/async", h.handlePredictAsync)
@@ -128,6 +125,7 @@ func (h *Handler) handlePredict(w http.ResponseWriter, r *http.Request) {
 		inputType = "AUDIO"
 	}
 
+	// []float32 -> []byte для передачи в gRPC (little-endian protobuf).
 	dataBytes := float32SliceToBytes(req.Data)
 
 	grpcReq := &PredictRequest{
@@ -289,6 +287,8 @@ func (h *Handler) handleHealthCheck(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// float32SliceToBytes — конвертация []float32 в []byte (little-endian IEEE 754)
+// для передачи тензоров через protobuf wire format.
 func float32SliceToBytes(data []float32) []byte {
 	buf := make([]byte, len(data)*4)
 	for i, f := range data {

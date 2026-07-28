@@ -12,7 +12,6 @@ import (
 	"go.uber.org/zap"
 )
 
-// InferenceEngine manages sync/async inference with batching.
 type InferenceEngine struct {
 	tfClient *TensorFlowClient
 	logger   *zap.Logger
@@ -39,7 +38,6 @@ type inferenceResult struct {
 	err      error
 }
 
-// InferenceConfig holds configuration for the inference engine.
 type InferenceConfig struct {
 	TFAddr        string
 	BatchSize     int
@@ -48,7 +46,6 @@ type InferenceConfig struct {
 	Logger        *zap.Logger
 }
 
-// NewInferenceEngine creates a new inference engine.
 func NewInferenceEngine(cfg InferenceConfig) (*InferenceEngine, error) {
 	if cfg.BatchSize <= 0 {
 		cfg.BatchSize = 32
@@ -84,7 +81,6 @@ func NewInferenceEngine(cfg InferenceConfig) (*InferenceEngine, error) {
 	return engine, nil
 }
 
-// PredictSync performs a synchronous prediction.
 func (e *InferenceEngine) PredictSync(ctx context.Context, req *TFModelRequest) (*TFModelResponse, error) {
 	if e.closed.Load() {
 		return nil, fmt.Errorf("engine is closed")
@@ -100,7 +96,6 @@ func (e *InferenceEngine) PredictSync(ctx context.Context, req *TFModelRequest) 
 	return e.tfClient.Predict(ctx, req)
 }
 
-// PredictAsync submits a prediction request and returns a channel for the result.
 func (e *InferenceEngine) PredictAsync(ctx context.Context, req *TFModelRequest) (<-chan *inferenceResult, error) {
 	if e.closed.Load() {
 		return nil, fmt.Errorf("engine is closed")
@@ -122,7 +117,6 @@ func (e *InferenceEngine) PredictAsync(ctx context.Context, req *TFModelRequest)
 	}
 }
 
-// PredictBatch submits multiple requests and collects results.
 func (e *InferenceEngine) PredictBatch(ctx context.Context, reqs []*TFModelRequest) ([]*TFModelResponse, []error) {
 	results := make([]*TFModelResponse, len(reqs))
 	errs := make([]error, len(reqs))
@@ -142,7 +136,6 @@ func (e *InferenceEngine) PredictBatch(ctx context.Context, reqs []*TFModelReque
 	return results, errs
 }
 
-// Close gracefully shuts down the inference engine.
 func (e *InferenceEngine) Close() error {
 	if e.closed.Swap(true) {
 		return nil
@@ -153,11 +146,12 @@ func (e *InferenceEngine) Close() error {
 	return e.tfClient.Close()
 }
 
-// QueueDepth returns current queue depth.
 func (e *InferenceEngine) QueueDepth() int {
 	return len(e.queue)
 }
 
+// processBatches — цикл батчинга: собираем запросы до batchSize или timeout,
+// затем отправляем объединённый запрос в TF Serving.
 func (e *InferenceEngine) processBatches(ctx context.Context) {
 	defer e.wg.Done()
 
@@ -168,7 +162,7 @@ func (e *InferenceEngine) processBatches(ctx context.Context) {
 		case req := <-e.queue:
 			batch := []*inferenceRequest{req}
 
-			// Collect additional items up to batch size or timeout
+			// Набираем батч: до batchSize или пока не истечёт batchTimeout.
 			timer := time.NewTimer(e.batchTimeout)
 			done := false
 			for !done && len(batch) < e.batchSize {
@@ -194,6 +188,7 @@ func (e *InferenceEngine) processBatches(ctx context.Context) {
 }
 
 func (e *InferenceEngine) executeBatch(ctx context.Context, batch []*inferenceRequest) {
+	// Один запрос — отправляем напрямую без объединения.
 	if len(batch) == 1 {
 		req := batch[0]
 		resp, err := e.PredictSync(req.ctx, req.input)
@@ -202,7 +197,8 @@ func (e *InferenceEngine) executeBatch(ctx context.Context, batch []*inferenceRe
 		return
 	}
 
-	// Merge batch into a single request with concatenated inputs
+	// Батч: конкатенируем входные тензоры по имени ключа,
+	// отправляем один запрос, результат раздаём всем отправителям.
 	merged := &TFModelRequest{
 		ModelName:    batch[0].input.ModelName,
 		ModelVersion: batch[0].input.ModelVersion,
@@ -217,14 +213,12 @@ func (e *InferenceEngine) executeBatch(ctx context.Context, batch []*inferenceRe
 
 	resp, err := e.tfClient.Predict(ctx, merged)
 
-	// Distribute results back (split outputs proportionally)
 	for _, req := range batch {
 		req.resultCh <- &inferenceResult{response: resp, err: err}
 		close(req.resultCh)
 	}
 }
 
-// GenerateTaskID creates a random task identifier.
 func GenerateTaskID() string {
 	b := make([]byte, 16)
 	_, _ = rand.Read(b)

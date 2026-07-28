@@ -13,15 +13,12 @@ import (
 	"github.com/DarkTheme404/ml-model-serving-platform/internal/metrics"
 )
 
-// PredictorCache — кэш результатов инференса на Redis.
-// Ключ — SHA-256 хэш от (model_id + version + input_data).
-// Значение — сериализованный PredictResponse.
+// PredictorCache — кэш результатов инференса в Redis.
 type PredictorCache struct {
 	client *redis.Client
 	ttl    time.Duration
 }
 
-// NewPredictorCache создаёт новый экземпляр кэша.
 func NewPredictorCache(addr, password string, db int, ttl time.Duration) (*PredictorCache, error) {
 	client := redis.NewClient(&redis.Options{
 		Addr:         addr,
@@ -45,7 +42,6 @@ func NewPredictorCache(addr, password string, db int, ttl time.Duration) (*Predi
 	}, nil
 }
 
-// CachedResult обёртка для JSON-сериализации.
 type CachedResult struct {
 	Predictions []PredictionJSON `json:"predictions"`
 	LatencyMs   int64            `json:"latency_ms"`
@@ -58,8 +54,7 @@ type PredictionJSON struct {
 	Metadata   map[string]string `json:"metadata,omitempty"`
 }
 
-// Get ищет результат по хэшу входных данных.
-// Возвращает nil если не найден.
+// Get — поиск по ключу ml:<model_id>:<sha256(data)>.
 func (c *PredictorCache) Get(ctx context.Context, modelID string, data []byte) (*CachedResult, error) {
 	key := c.buildKey(modelID, data)
 
@@ -83,7 +78,6 @@ func (c *PredictorCache) Get(ctx context.Context, modelID string, data []byte) (
 	return &result, nil
 }
 
-// Set сохраняет результат в кэш с TTL.
 func (c *PredictorCache) Set(ctx context.Context, modelID string, data []byte, result *CachedResult) error {
 	key := c.buildKey(modelID, data)
 
@@ -95,7 +89,7 @@ func (c *PredictorCache) Set(ctx context.Context, modelID string, data []byte, r
 	return c.client.Set(ctx, key, raw, c.ttl).Err()
 }
 
-// Delete удаляет кэш для конкретной модели (при обновлении модели).
+// Delete — инвалидация кэша для модели (SCAN + DEL по паттерну ml:<model_id>:*).
 func (c *PredictorCache) Delete(ctx context.Context, modelID string) error {
 	pattern := fmt.Sprintf("ml:%s:*", modelID)
 	iter := c.client.Scan(ctx, 0, pattern, 100).Iterator()
@@ -107,12 +101,12 @@ func (c *PredictorCache) Delete(ctx context.Context, modelID string) error {
 	return iter.Err()
 }
 
-// Close закрывает соединение с Redis.
 func (c *PredictorCache) Close() error {
 	return c.client.Close()
 }
 
-// buildKey формирует ключ кэша: ml:<model_id>:<sha256(data)>.
+// buildKey — формат ключа: ml:<model_id>:<hex(sha256(data))>.
+// SHA-256 гарантирует уникальность при одинаковых входных данных.
 func (c *PredictorCache) buildKey(modelID string, data []byte) string {
 	h := sha256.Sum256(data)
 	return fmt.Sprintf("ml:%s:%s", modelID, hex.EncodeToString(h[:]))

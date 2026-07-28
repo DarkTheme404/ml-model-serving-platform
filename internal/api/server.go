@@ -16,13 +16,12 @@ import (
 	"github.com/DarkTheme404/ml-model-serving-platform/internal/model"
 )
 
-// Server реализует gRPC API для инференса ML-моделей.
 type Server struct {
 	logger *zap.Logger
 	loader *model.Loader
 	cache  *cache.PredictorCache
 
-	// asyncTasks хранит результаты асинхронных задач.
+	// asyncTasks — результаты асинхронных задач, ключ — task_id.
 	mu         sync.RWMutex
 	asyncTasks map[string]*asyncTask
 }
@@ -40,7 +39,6 @@ type PredictResult struct {
 	ModelVer    string
 }
 
-// NewServer создаёт новый экземпляр API сервера.
 func NewServer(loader *model.Loader, c *cache.PredictorCache, logger *zap.Logger) *Server {
 	return &Server{
 		logger:     logger,
@@ -50,7 +48,6 @@ func NewServer(loader *model.Loader, c *cache.PredictorCache, logger *zap.Logger
 	}
 }
 
-// Predict выполняет синхронный инференс модели.
 func (s *Server) Predict(ctx context.Context, req *PredictRequest) (*PredictResponse, error) {
 	start := time.Now()
 	requestID := req.RequestId
@@ -58,7 +55,7 @@ func (s *Server) Predict(ctx context.Context, req *PredictRequest) (*PredictResp
 		requestID = generateRequestID()
 	}
 
-	// Пытаемся получить из кэша.
+	// Кэш: SHA-256(model_id + data) -> CachedResult.
 	if cached, err := s.cache.Get(ctx, req.ModelId, req.Data); err == nil && cached != nil {
 		s.logger.Debug("cache hit",
 			zap.String("request_id", requestID),
@@ -67,7 +64,6 @@ func (s *Server) Predict(ctx context.Context, req *PredictRequest) (*PredictResp
 		return s.buildResponse(requestID, cached), nil
 	}
 
-	// Загружаем модель.
 	m, err := s.loader.Get(req.ModelId, req.Version)
 	if err != nil {
 		metrics.PredictRequestsTotal.WithLabelValues(req.ModelId, "model_not_found", req.InputType.String()).Inc()
@@ -79,7 +75,7 @@ func (s *Server) Predict(ctx context.Context, req *PredictRequest) (*PredictResp
 		}, nil
 	}
 
-	// Выполняем инференс.
+	// Инференс: вызов TF Serving gRPC или локальная симуляция.
 	predictions, err := s.runInference(ctx, m, req)
 	if err != nil {
 		metrics.PredictRequestsTotal.WithLabelValues(req.ModelId, "error", req.InputType.String()).Inc()
@@ -98,14 +94,12 @@ func (s *Server) Predict(ctx context.Context, req *PredictRequest) (*PredictResp
 		ModelVer:    m.Version,
 	}
 
-	// Сохраняем в кэш.
 	_ = s.cache.Set(ctx, req.ModelId, req.Data, &cache.CachedResult{
 		Predictions: toCachedPredictions(predictions),
 		LatencyMs:   latency,
 		ModelVer:    m.Version,
 	})
 
-	// Обновляем метрики.
 	metrics.PredictRequestsTotal.WithLabelValues(req.ModelId, "ok", req.InputType.String()).Inc()
 	metrics.PredictDurationSeconds.WithLabelValues(req.ModelId, "ok").Observe(time.Since(start).Seconds())
 	metrics.PredictLatencyHistogram.WithLabelValues(req.ModelId).Observe(float64(latency))
@@ -121,7 +115,6 @@ func (s *Server) Predict(ctx context.Context, req *PredictRequest) (*PredictResp
 	}, nil
 }
 
-// PredictAsync ставит задачу в очередь и возвращает task_id.
 func (s *Server) PredictAsync(ctx context.Context, req *PredictRequest) (*PredictTaskResponse, error) {
 	taskID := generateRequestID()
 
@@ -133,7 +126,7 @@ func (s *Server) PredictAsync(ctx context.Context, req *PredictRequest) (*Predic
 	}
 	s.mu.Unlock()
 
-	// Запускаем инференс в фоне.
+	// Фоновый goroutine — инференс выполняется отдельно, клиент.poll-ит /GetResult.
 	go func() {
 		resp, err := s.Predict(ctx, req)
 		s.mu.Lock()
@@ -163,7 +156,6 @@ func (s *Server) PredictAsync(ctx context.Context, req *PredictRequest) (*Predic
 	}, nil
 }
 
-// GetResult возвращает результат асинхронной задачи.
 func (s *Server) GetResult(ctx context.Context, req *GetResultRequest) (*PredictResponse, error) {
 	s.mu.RLock()
 	task, ok := s.asyncTasks[req.TaskId]
@@ -199,7 +191,6 @@ func (s *Server) GetResult(ctx context.Context, req *GetResultRequest) (*Predict
 	}
 }
 
-// GetModelInfo возвращает информацию о модели.
 func (s *Server) GetModelInfo(ctx context.Context, req *GetModelInfoRequest) (*ModelInfoResponse, error) {
 	m, err := s.loader.Get(req.ModelId, "")
 	if err != nil {
@@ -212,7 +203,6 @@ func (s *Server) GetModelInfo(ctx context.Context, req *GetModelInfoRequest) (*M
 	}, nil
 }
 
-// HealthCheck проверяет здоровье сервиса.
 func (s *Server) HealthCheck(ctx context.Context, req *HealthCheckRequest) (*HealthCheckResponse, error) {
 	components := map[string]string{
 		"model_loader": "ok",
@@ -227,12 +217,10 @@ func (s *Server) HealthCheck(ctx context.Context, req *HealthCheckRequest) (*Hea
 }
 
 // runInference — заглушка для реального инференса ML-модели.
-// В продакшене здесь будет вызов ONNX Runtime / TensorFlow Serving.
+// В продакшене здесь будет вызов TF Serving gRPC / ONNX Runtime.
 func (s *Server) runInference(ctx context.Context, m *model.LoadedModel, req *PredictRequest) ([]*ProtoPrediction, error) {
-	// Симуляция задержки инференса (5-50ms).
 	time.Sleep(time.Duration(5+time.Now().UnixNano()%45) * time.Millisecond)
 
-	// Демо-результаты. В реальном проекте — вызов ML-модели.
 	predictions := []*ProtoPrediction{
 		{Label: "high_quality", Confidence: 0.92, Metadata: map[string]string{"model": m.ID}},
 		{Label: "face_detected", Confidence: 0.87},

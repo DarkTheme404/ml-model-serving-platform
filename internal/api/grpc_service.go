@@ -16,7 +16,7 @@ import (
 	"github.com/DarkTheme404/ml-model-serving-platform/internal/model"
 )
 
-// serviceDesc is the gRPC service descriptor for ModelService.
+// serviceDesc — дескриптор gRPC-сервиса ModelService (mlplatform.v1).
 var serviceDesc = grpc.ServiceDesc{
 	ServiceName: "mlplatform.v1.ModelService",
 	HandlerType: (*ModelServiceServer)(nil),
@@ -45,7 +45,6 @@ var serviceDesc = grpc.ServiceDesc{
 	Streams: []grpc.StreamDesc{},
 }
 
-// ModelServiceServer is the interface that the gRPC service must implement.
 type ModelServiceServer interface {
 	Predict(ctx context.Context, req *PredictRequest) (*PredictResponse, error)
 	PredictAsync(ctx context.Context, req *PredictRequest) (*PredictTaskResponse, error)
@@ -144,7 +143,6 @@ func healthCheckHandler(srv interface{}, ctx context.Context, dec func(interface
 	return interceptor(ctx, req, info, handler)
 }
 
-// RegisterGRPCServer creates and starts a gRPC server with the ModelService registered.
 func RegisterGRPCServer(
 	ctx context.Context,
 	cfg *config.Config,
@@ -164,19 +162,15 @@ func RegisterGRPCServer(
 	)
 
 	apiServer := NewServer(loader, redisCache, logger)
-
-	// Register ModelService.
 	grpcServer.RegisterService(&serviceDesc, apiServer)
 
-	// gRPC health check service.
+	// gRPC health check protocol (grpc.health.v1.Health).
 	healthServer := health.NewServer()
 	grpc_health_v1.RegisterHealthServer(grpcServer, healthServer)
-
-	// Reflection for grpcurl.
-	reflection.Register(grpcServer)
-
-	// Set health status.
 	healthServer.SetServingStatus("mlplatform.v1.ModelService", grpc_health_v1.HealthCheckResponse_SERVING)
+
+	// reflection — для отладки через grpcurl.
+	reflection.Register(grpcServer)
 
 	go func() {
 		<-ctx.Done()
@@ -190,5 +184,5 @@ func RegisterGRPCServer(
 	return nil
 }
 
-// Verify Server implements ModelServiceServer at compile time.
+// compile-time проверка: Server реализует ModelServiceServer.
 var _ ModelServiceServer = (*Server)(nil)
